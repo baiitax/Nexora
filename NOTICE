@@ -1,0 +1,15 @@
+# NOTICE — NEXORA is derived from wacrm
+
+NEXORA is a fork of **wacrm** (https://github.com/ArnasDon/wacrm),
+copyright (c) Arnas Donauskas, MIT-licensed. The upstream LICENSE file
+is retained in this repository as required.
+
+NEXORA-specific work (multi-organization tenancy re-architecture,
+SaaS control plane, billing, platform administration, NEXORA branding
+and design system, Arabic/Hausa localization) is © the NEXORA authors,
+released under the same MIT license unless a later LICENSE revision
+says otherwise.
+
+Per the PRD (§24.1), the upstream `ArnasDon/wacrm` repository remains
+untouched; this fork is an independent development line. `upstream` is
+kept as a read-only remote for selective security-patch cherry-picks.
