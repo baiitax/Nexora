@@ -19,6 +19,15 @@ vi.mock("@/lib/api-keys/store", () => ({
   touchLastUsed: (id: string) => touchLastUsed(id),
 }));
 
+// Phase 03: the entitlement gate (api.access + api.calls.monthly) is
+// service-role backed and default-deny; gate behaviour lives in
+// enforce.test.ts / verify-phase03.mjs. Here we pin the allow path.
+vi.mock("@/lib/saas/enforce", () => ({
+  guardCapability: vi.fn(async () => ({ allowed: true })),
+  guardMonthly: vi.fn(async () => ({ allowed: true })),
+  meterUsage: vi.fn(),
+}));
+
 // Import AFTER the mocks are registered.
 const { requireApiKey } = await import("./api-context");
 

@@ -3,6 +3,7 @@ import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
 import { generateReply } from './generate'
+import { guardAiGeneration, meterAiGeneration } from '@/lib/saas/ai-credits'
 import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
@@ -136,11 +137,20 @@ export async function dispatchInboundToAiReply(
       knowledge,
     })
 
+    const aiGate = await guardAiGeneration(accountId)
+    if (!aiGate.allowed) {
+      console.warn(
+        `[ai auto-reply] entitlement gate refused generation for account ${accountId} — the inbound still sits in the inbox for a human.`,
+      )
+      return
+    }
+
     const { text, handoff, usage } = await generateReply({
       config,
       systemPrompt,
       messages,
     })
+    meterAiGeneration(accountId, 'ai-autoreply')
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
     // never adds latency to the customer-facing send: `logAiUsage`

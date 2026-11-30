@@ -24,7 +24,8 @@ export type ApiErrorCode =
   | 'bad_request' // malformed input
   | 'not_found'
   | 'internal'
-  | 'unavailable';
+  | 'unavailable'
+  | 'limit_reached'; // plan entitlement exhausted (Phase 03)
 
 /**
  * Typed error a route (or `requireApiKey`) can throw and have mapped
@@ -59,6 +60,11 @@ export function unauthorized(message = 'Missing or invalid API key'): ApiError {
 /** 403 — authenticated, but the key lacks the scope this route needs. */
 export function forbidden(message: string): ApiError {
   return new ApiError('forbidden', message, 403);
+}
+
+/** 403 — authenticated, but the account's plan does not cover this. */
+export function limitReached(message: string): ApiError {
+  return new ApiError('limit_reached', message, 403);
 }
 
 /** 400 — bad input. */

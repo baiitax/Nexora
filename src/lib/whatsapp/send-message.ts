@@ -44,6 +44,8 @@ import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import { applyPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
 import type { MessageTemplate } from '@/types';
 import { resolveOutboundConnection } from '@/lib/whatsapp/connections';
+import { guardMonthly, meterUsage } from '@/lib/saas/enforce';
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue';
 import {
   resolveTemplateRow,
   templateBodyParams,
@@ -222,6 +224,25 @@ export async function sendMessageToConversation(
     templateName,
     interactivePayload,
   });
+
+  // Entitlement gate: this org's outbound monthly allowance must cover
+  // one more message BEFORE we call Meta. Default-deny — an org with no
+  // subscription sends nothing. Inbound is never gated.
+  {
+    const gate = await guardMonthly(
+      accountId,
+      ENTITLEMENT_KEYS.messagesOutboundMonthly,
+      1,
+      'send-message',
+    );
+    if (!gate.allowed) {
+      throw new SendMessageError(
+        'entitlement_exceeded',
+        'This organization has reached its monthly outbound message allowance. Ask an administrator to request a plan change.',
+        403,
+      );
+    }
+  }
 
   const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(messageType);
 
@@ -561,6 +582,17 @@ export async function sendMessageToConversation(
       err instanceof Error ? err.message : err
     );
   }
+
+  // Meter AFTER a successful send. Fire-and-forget: telemetry must not
+  // fail the send. Idempotency key collapses retries of the same Meta id.
+  meterUsage(
+    accountId,
+    ENTITLEMENT_KEYS.messagesOutboundMonthly,
+    1,
+    'send-message',
+    `outbound:${waMessageId || messageRecord.id}`,
+    { conversation_id: conversationId, message_id: messageRecord.id },
+  );
 
   return { messageId: messageRecord.id, whatsappMessageId: waMessageId };
 }

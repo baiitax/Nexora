@@ -25,6 +25,13 @@ vi.mock('./config', () => ({ loadAiConfig: h.loadAiConfig }))
 vi.mock('./context', () => ({ buildConversationContext: h.buildConversationContext }))
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
+// Phase 03: entitlement gate is default-deny and needs the service
+// role; the gate's own behaviour is covered by enforce.test.ts and the
+// verify-phase03 scratch suite. Here we pin the allow path.
+vi.mock('@/lib/saas/ai-credits', () => ({
+  guardAiGeneration: vi.fn(async () => ({ allowed: true })),
+  meterAiGeneration: vi.fn(),
+}))
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,

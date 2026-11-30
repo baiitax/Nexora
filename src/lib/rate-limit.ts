@@ -195,6 +195,13 @@ export const RATE_LIMITS = {
   whatsappHealth: { limit: 30, windowMs: 60_000 },
   whatsappMedia: { limit: 240, windowMs: 60_000 },
   automationTrigger: { limit: 30, windowMs: 60_000 },
+  /** Entitlement pre-check probe (`/api/saas/check`), per user+account.
+   *  A form/wizard calls this at most a few times per user action, so
+   *  30/min leaves generous headroom for legit UI while bounding a
+   *  scripted probe of the plan catalogue. In-memory per process —
+   *  like every bucket here, a multi-instance deploy needs the Redis
+   *  swap described at the top of this file. */
+  saasCheck: { limit: 30, windowMs: 60_000 },
 } as const;
 
 /** Test-only helper. Clears the in-memory state so unit tests don't

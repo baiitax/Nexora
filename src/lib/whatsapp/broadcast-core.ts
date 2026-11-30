@@ -261,10 +261,15 @@ export async function createBroadcast(
  * here — only the terminal `status` — otherwise a manual value would
  * race and clobber the trigger-maintained counts.
  */
+/**
+ * Delivers the planned recipients. Returns the count that actually
+ * reached Meta (so callers can meter usage rather than planned size).
+ */
 export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
-): Promise<void> {
+): Promise<number> {
+  let sentCount = 0;
   for (const recipient of plan.planned) {
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
@@ -293,6 +298,7 @@ export async function deliverBroadcast(
     }
 
     if (sentMessageId) {
+      sentCount++;
       await db
         .from('broadcast_recipients')
         .update({
@@ -314,6 +320,7 @@ export async function deliverBroadcast(
   }
 
   await finalizeBroadcastStatus(db, plan.broadcastId);
+  return sentCount;
 }
 
 /**

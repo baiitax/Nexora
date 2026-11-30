@@ -20,11 +20,15 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe';
 import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
 import { SendMessageError } from '@/lib/whatsapp/send-message';
 import { hasAnyConnection } from '@/lib/whatsapp/connections';
 import { resolveAuditUserId, ContactError } from '@/lib/api/v1/contacts';
+import { isUniqueViolation } from '@/lib/contacts/dedupe';
+import {
+  createContactForAccount,
+  ContactCapacityError,
+} from '@/lib/contacts/server-create';
 
 export interface ResolvedConversation {
   conversationId: string;
@@ -85,49 +89,29 @@ export async function resolveConversationByPhone(
   }
 
   // ---- contact -------------------------------------------------
+  // Creating a missing contact consumes contacts.max — go through the
+  // shared guarded path (service db, capacity check against a live
+  // COUNT) so this can't be used to grow an over-cap contact list.
   let contactId: string;
   let contactCreated = false;
 
-  const existing = await findExistingContact(db, accountId, sanitized);
-  if (existing) {
-    contactId = existing.id;
-  } else {
-    const { data: created, error: createErr } = await db
-      .from('contacts')
-      .insert({
-        account_id: accountId,
-        user_id: ownerUserId,
-        phone: sanitized,
-        name: name || sanitized,
-      })
-      .select('id')
-      .single();
-
-    if (createErr || !created) {
-      // Lost a race against a concurrent inbound/API create — the
-      // unique index (migration 022) rejected the duplicate. Re-resolve.
-      if (isUniqueViolation(createErr)) {
-        const raced = await findExistingContact(db, accountId, sanitized);
-        if (raced) {
-          contactId = raced.id;
-        } else {
-          throw new SendMessageError(
-            'db_error',
-            'Failed to create contact',
-            500
-          );
-        }
-      } else {
-        console.error(
-          '[resolve-conversation] contact create error:',
-          createErr
-        );
-        throw new SendMessageError('db_error', 'Failed to create contact', 500);
-      }
-    } else {
-      contactId = created.id;
-      contactCreated = true;
+  try {
+    const result = await createContactForAccount(db, accountId, ownerUserId, {
+      phone: sanitized,
+      name: name || sanitized,
+    });
+    contactId = result.id;
+    contactCreated = result.created;
+  } catch (err) {
+    if (err instanceof ContactCapacityError) {
+      throw new SendMessageError(
+        'entitlement_exceeded',
+        'Contact capacity reached for this plan — cannot create the contact for this send.',
+        403,
+      );
     }
+    console.error('[resolve-conversation] contact create error:', err);
+    throw new SendMessageError('db_error', 'Failed to create contact', 500);
   }
 
   // ---- conversation -------------------------------------------

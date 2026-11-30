@@ -16,6 +16,7 @@ import {
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity'
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import { supabaseAdmin } from './admin-client'
+import { assertEngineOutboundAllowance, meterEngineOutbound } from '@/lib/saas/engine-outbound'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -101,6 +102,7 @@ interface SendTextEngineArgs {
 export async function engineSendText(
   args: SendTextEngineArgs,
 ): Promise<{ whatsapp_message_id: string }> {
+  await assertEngineOutboundAllowance(args.accountId, 'engine-text')
   const db = supabaseAdmin()
 
   const { data: contact, error: contactErr } = await db
@@ -160,6 +162,7 @@ export async function engineSendText(
     }
   }
   if (lastError) throw lastError
+  meterEngineOutbound(args.accountId, 'engine-text')
 
   if (sendTarget.isPhone && workingPhone !== sanitized) {
     await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
@@ -217,6 +220,7 @@ interface SendMediaEngineArgs {
 export async function engineSendMedia(
   args: SendMediaEngineArgs,
 ): Promise<{ whatsapp_message_id: string }> {
+  await assertEngineOutboundAllowance(args.accountId, 'engine-media')
   const db = supabaseAdmin()
 
   const { data: contact, error: contactErr } = await db
@@ -279,6 +283,7 @@ export async function engineSendMedia(
     }
   }
   if (lastError) throw lastError
+  meterEngineOutbound(args.accountId, 'engine-media')
 
   if (sendTarget.isPhone && workingPhone !== sanitized) {
     await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
@@ -372,6 +377,7 @@ type SendInput =
 async function sendInteractiveViaMeta(
   input: SendInput,
 ): Promise<{ whatsapp_message_id: string }> {
+  await assertEngineOutboundAllowance(input.accountId, 'engine-interactive')
   const db = supabaseAdmin()
 
   // Scope the contact + whatsapp_config lookups by account_id —
@@ -453,6 +459,7 @@ async function sendInteractiveViaMeta(
     }
   }
   if (lastError) throw lastError
+  meterEngineOutbound(input.accountId, 'engine-interactive')
 
   if (sendTarget.isPhone && workingPhone !== sanitized) {
     await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)

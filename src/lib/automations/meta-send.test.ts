@@ -5,6 +5,14 @@ const state = vi.hoisted(() => ({
   insertedMessage: null as Record<string, unknown> | null,
 }))
 
+// Phase 03: outbound engine gate. Allow by default so engine sends
+// proceed; gate semantics are covered by enforce.test.ts.
+vi.mock('@/lib/saas/engine-outbound', () => ({
+  assertEngineOutboundAllowance: vi.fn(async () => {}),
+  meterEngineOutbound: vi.fn(),
+  OUTBOUND_ALLOWANCE_ERROR: 'Outbound monthly message allowance exhausted for this organization’s plan',
+}))
+
 vi.mock('@/lib/whatsapp/encryption', () => ({
   decrypt: (v: string) => v,
 }))

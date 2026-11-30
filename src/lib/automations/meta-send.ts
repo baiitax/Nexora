@@ -17,6 +17,7 @@ import {
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body'
 import { supabaseAdmin } from './admin-client'
+import { assertEngineOutboundAllowance, meterEngineOutbound } from '@/lib/saas/engine-outbound'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -114,6 +115,7 @@ type SendInput =
   | (SendTemplateArgs & { kind: 'template' })
 
 async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: string }> {
+  await assertEngineOutboundAllowance(input.accountId, 'automation-send')
   const db = supabaseAdmin()
 
   // Scope the contact + config lookups by account_id, not user_id.
@@ -220,6 +222,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     }
   }
   if (lastError) throw lastError
+  meterEngineOutbound(input.accountId, 'automation-send')
 
   if (sendTarget.isPhone && workingPhone !== sanitized) {
     await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)

@@ -35,6 +35,13 @@ import { hashApiKey, looksLikeApiKey } from '@/lib/api-keys/keys';
 import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import {
+  guardCapability,
+  guardMonthly,
+  meterUsage,
+} from '@/lib/saas/enforce';
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue';
+import { limitReached } from '@/lib/api/v1/respond';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -102,6 +109,30 @@ export async function requireApiKey(
   if (scope && !hasScope(row.scopes, scope)) {
     throw forbidden(`This API key is missing the '${scope}' scope`);
   }
+
+  // Phase 03 entitlement gate (server-side, default-deny): the org's
+  // plan must include API access, and the monthly call budget must have
+  // room. Counts against every authenticated v1 call. Denied ⇒ 403
+  // limit_reached, before any handler runs. Not applied to inbound
+  // webhooks (they never carry an API key).
+  const access = await guardCapability(row.account_id, ENTITLEMENT_KEYS.apiAccess);
+  if (!access.allowed) {
+    throw limitReached(
+      "The Public API is not included in this organization's plan",
+    );
+  }
+  const calls = await guardMonthly(
+    row.account_id,
+    ENTITLEMENT_KEYS.apiCallsMonthly,
+    1,
+    'api',
+  );
+  if (!calls.allowed) {
+    throw limitReached(
+      'Monthly API call allowance reached for this organization’s plan',
+    );
+  }
+  meterUsage(row.account_id, ENTITLEMENT_KEYS.apiCallsMonthly, 1, 'api');
 
   touchLastUsed(row.id);
 

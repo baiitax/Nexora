@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+
+// Phase 03 remediation: contact creation goes through the shared
+// guarded path (server-create), which consults the capacity gate.
+// These tests exercise the conversation-resolution logic, so allow
+// the gate; gate behaviour is covered in server-create.test.ts.
+vi.mock('@/lib/saas/enforce', () => ({
+  guardCapacity: vi.fn(async () => ({ allowed: true })),
+}));
 
 import { resolveConversationByPhone } from './resolve-conversation';
 import { SendMessageError } from './send-message';
