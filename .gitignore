@@ -45,3 +45,6 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# embedded-postgres scratch data (acceptance harnesses)
+supabase/ci/.phase0*-pg-data-*/
