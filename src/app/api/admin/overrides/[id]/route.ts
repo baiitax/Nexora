@@ -13,7 +13,7 @@ export async function DELETE(
     const ctx = await requirePlatformAdmin();
     const { id } = await params;
 
-    const limit = checkRateLimit(`admin:overrides:${ctx.userId}`, RATE_LIMITS.adminAction);
+    const limit = await checkRateLimit(`admin:overrides:${ctx.userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
     const db = serviceDb();

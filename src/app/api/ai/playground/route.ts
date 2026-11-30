@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     const aiGate = await guardAiGeneration(accountId)
     if (!aiGate.allowed) return aiGate.response
 
-    const limit = checkRateLimit(`ai-playground:${userId}`, RATE_LIMITS.aiDraft)
+    const limit = await checkRateLimit(`ai-playground:${userId}`, RATE_LIMITS.aiDraft)
     if (!limit.success) return rateLimitResponse(limit)
 
     const body = await request.json().catch(() => null)

@@ -1,27 +1,32 @@
 /**
- * In-memory per-key rate limiter.
+ * Rate limiter — two backends, one call site contract.
  *
- * Fixed-window counter (not token bucket): every identifier gets a
- * fresh N-request budget each window. Simple, allocation-light, and
- * fine for a single-instance VPS — which is how forkers of this
- * template will usually deploy.
+ * PRODUCTION (multi-instance): a Postgres-backed fixed window shared
+ * by every instance of the app (`check_rate_limit()`, migration 065).
+ * Used whenever a service-role client can be built
+ * (NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY). This is the
+ * default behaviour on any real deployment — serverless fan-out,
+ * multiple nodes, rolling restarts all share the counters.
  *
- * Trade-off: a single Node process holds the Map, so horizontal scale
- * (multiple regions, multiple Hostinger nodes, Vercel serverless fan-
- * out) silently defeats the limit. If you scale beyond one instance,
- * swap the `check` implementation for Redis / Upstash / Cloudflare
- * Durable Objects keeping the same return shape. The call sites won't
- * change.
+ * FALLBACK (dev / test / single-process): a per-process in-memory
+ * fixed window, used when the service role is not configured (unit
+ * tests, local dev without keys) or when the RPC itself errors.
+ * RPC failure is NOT fail-open — it is logged loudly and the call is
+ * throttled by the local bucket instead. A limiter that silently does
+ * nothing is worse than one that under-shares.
  *
- * Memory: entries are ~50 bytes each. With LIGHT_SWEEP below, expired
- * keys get cleared opportunistically on every ~1 000th call, so a
- * healthy instance stays in the low-MB range even with thousands of
- * distinct users. No background timer — works in serverless edge
- * runtimes that don't keep timers alive across requests.
+ * Trade-offs:
+ *   - Fixed window (not sliding/token bucket) — simple, O(1), atomic.
+ *     Burst-at-window-edge remains possible, as with any fixed window.
+ *   - The Postgres backend adds one round trip per limited call. Only
+ *     the guarded endpoints pay (they already hit the DB elsewhere).
+ *   - Cleanup is opportunistic (~1% of calls) plus the window roll;
+ *     no cron required.
  */
 
 import { NextResponse } from 'next/server';
 import { getT } from '@/lib/i18n/translate';
+import { serviceDb } from '@/lib/saas/db';
 
 const t = getT('LibErrors');
 
@@ -41,6 +46,10 @@ export interface RateLimitResult {
   limit: number;
 }
 
+// ============================================================
+// In-memory backend (fallback)
+// ============================================================
+
 interface Entry {
   count: number;
   resetAt: number;
@@ -48,9 +57,6 @@ interface Entry {
 
 const buckets = new Map<string, Entry>();
 
-// Opportunistic cleanup. Running a sweep on every call would be
-// quadratic; running it 1-in-N lets the Map self-drain without a
-// background timer.
 const LIGHT_SWEEP_EVERY = 1000;
 let callsSinceSweep = 0;
 
@@ -60,10 +66,7 @@ function sweepExpired(now: number) {
   }
 }
 
-export function checkRateLimit(
-  key: string,
-  { limit, windowMs }: RateLimitOptions,
-): RateLimitResult {
+function checkRateLimitMemory(key: string, opts: RateLimitOptions): RateLimitResult {
   const now = Date.now();
 
   callsSinceSweep += 1;
@@ -75,21 +78,92 @@ export function checkRateLimit(
   const entry = buckets.get(key);
 
   if (!entry || entry.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { success: true, remaining: limit - 1, reset: now + windowMs, limit };
+    buckets.set(key, { count: 1, resetAt: now + opts.windowMs });
+    return { success: true, remaining: opts.limit - 1, reset: now + opts.windowMs, limit: opts.limit };
   }
 
-  if (entry.count >= limit) {
-    return { success: false, remaining: 0, reset: entry.resetAt, limit };
+  if (entry.count >= opts.limit) {
+    return { success: false, remaining: 0, reset: entry.resetAt, limit: opts.limit };
   }
 
   entry.count += 1;
   return {
     success: true,
-    remaining: limit - entry.count,
+    remaining: opts.limit - entry.count,
     reset: entry.resetAt,
-    limit,
+    limit: opts.limit,
   };
+}
+
+/** Test-only: distributed mode is bypassed when the RPC is absent, so
+ *  clearing the memory state is enough to isolate unit tests. */
+export function __resetRateLimitForTests() {
+  buckets.clear();
+  callsSinceSweep = 0;
+}
+
+// ============================================================
+// Distributed backend (Postgres RPC, migration 065)
+// ============================================================
+
+interface CheckRateLimitRow {
+  allowed: boolean;
+  remaining: number;
+  reset_at: string;
+}
+
+async function checkRateLimitDistributed(
+  key: string,
+  opts: RateLimitOptions,
+): Promise<RateLimitResult | null> {
+  try {
+    const db = serviceDb();
+    // Unit-test mocks of `@/lib/saas/db` provide `from` only — treat a
+    // missing RPC as "not configured" rather than an error, and fall
+    // back silently to the memory bucket.
+    if (typeof (db as { rpc?: unknown }).rpc !== 'function') return null;
+    const { data, error } = await db.rpc('check_rate_limit', {
+      p_key: key,
+      p_limit: opts.limit,
+      p_window_ms: opts.windowMs,
+    });
+    if (error) {
+      // serviceDb() throws when env is absent → memory fallback upstream.
+      console.error('[rate-limit] distributed check failed — using local bucket', error.message);
+      return null;
+    }
+    const row = (data as CheckRateLimitRow[] | null)?.[0];
+    if (!row) {
+      console.error('[rate-limit] distributed check returned no row — using local bucket');
+      return null;
+    }
+    return {
+      success: row.allowed === true,
+      remaining: Math.max(0, Number(row.remaining) || 0),
+      reset: new Date(row.reset_at).getTime(),
+      limit: opts.limit,
+    };
+  } catch (err) {
+    if (err instanceof Error && /SUPABASE_SERVICE_ROLE_KEY is not configured/.test(err.message)) {
+      return null; // quiet fallback: dev/test without service credentials
+    }
+    console.error('[rate-limit] distributed check threw — using local bucket', err);
+    return null;
+  }
+}
+
+/**
+ * Check (and consume) one unit of budget for `key`.
+ *
+ * Distributed when a service-role client is available; otherwise the
+ * in-memory fallback. Async on purpose — the RPC is one round trip.
+ */
+export async function checkRateLimit(
+  key: string,
+  opts: RateLimitOptions,
+): Promise<RateLimitResult> {
+  const distributed = await checkRateLimitDistributed(key, opts);
+  return distributed ?? checkRateLimitMemory(key, opts);
 }
 
 /**
@@ -168,9 +242,7 @@ export const RATE_LIMITS = {
   /** Public REST API (`/api/v1/*`), keyed per API key. 120/min ≈ 2
    *  req/s sustained — comfortable for a polling integration or an
    *  automation firing on inbound events, while bounding a runaway
-   *  script. Like every bucket here it's per-process; a multi-
-   *  instance deploy needs the Redis swap described at the top of
-   *  this file (the per-key call sites don't change). */
+   *  script. The Postgres backend shares counters across instances. */
   publicApi: { limit: 120, windowMs: 60_000 },
   /** AI draft-reply generation, per user. 20/min is generous for an
    *  agent clicking "Draft with AI" while working a thread, and bounds
@@ -198,15 +270,6 @@ export const RATE_LIMITS = {
   /** Entitlement pre-check probe (`/api/saas/check`), per user+account.
    *  A form/wizard calls this at most a few times per user action, so
    *  30/min leaves generous headroom for legit UI while bounding a
-   *  scripted probe of the plan catalogue. In-memory per process —
-   *  like every bucket here, a multi-instance deploy needs the Redis
-   *  swap described at the top of this file. */
+   *  scripted probe of the plan catalogue. */
   saasCheck: { limit: 30, windowMs: 60_000 },
 } as const;
-
-/** Test-only helper. Clears the in-memory state so unit tests don't
- *  leak buckets across files. Not wired up in production code. */
-export function __resetRateLimitForTests() {
-  buckets.clear();
-  callsSinceSweep = 0;
-}

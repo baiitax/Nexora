@@ -40,7 +40,7 @@ const CAPABILITY_KEYS = new Set(
 export async function GET(request: Request) {
   try {
     const ctx = await requireRole('viewer');
-    const rl = checkRateLimit(
+    const rl = await checkRateLimit(
       `saas-check:${ctx.accountId}:${ctx.userId}`,
       RATE_LIMITS.saasCheck,
     );

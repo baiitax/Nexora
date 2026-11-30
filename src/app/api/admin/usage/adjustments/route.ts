@@ -11,7 +11,7 @@ import { currentMonthPeriodStart } from '@/lib/saas/usage/periods';
 export async function POST(request: Request) {
   try {
     const ctx = await requirePlatformAdmin();
-    const limit = checkRateLimit(`admin:adjust:${ctx.userId}`, RATE_LIMITS.adminAction);
+    const limit = await checkRateLimit(`admin:adjust:${ctx.userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;

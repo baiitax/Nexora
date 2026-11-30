@@ -115,7 +115,7 @@ async function main() {
     await superClient.query(sql);
   };
 
-  const pre = files.filter((f) => !f.startsWith("063_") && !f.startsWith("064_"));
+  const pre = files.filter((f) => !f.startsWith("063_") && !f.startsWith("064_") && !f.startsWith("065_"));
   const failed = [];
   for (const file of pre) {
     try { await applyFile(file); }
@@ -197,6 +197,20 @@ async function main() {
   try { await applyFile("064_direct_insert_lockdown.sql"); }
   catch (err) { m064 = err; console.error("MIGRATION FAIL 064:", err.message); }
   ok("064 applies cleanly ON TOP OF existing data", !m064, m064?.message ?? "");
+
+  // ---------- Apply 065 (distributed rate limiter) ----------
+  let m065 = null;
+  try { await applyFile("065_distributed_rate_limit.sql"); }
+  catch (err) { m065 = err; console.error("MIGRATION FAIL 065:", err.message); }
+  ok("065 applies cleanly ON TOP OF existing data", !m065, m065?.message ?? "");
+  const rl = await superClient.query("SELECT allowed, remaining FROM check_rate_limit('staging-rehearsal', 1, 60000)");
+  ok("065 check_rate_limit functional on populated database", rl.rows[0].allowed === true && rl.rows[0].remaining === 0);
+  const rlDeniedErr = await superClient.query("SET ROLE authenticated").then(() =>
+    superClient.query("SELECT set_config('nexora.test_uid', $1, false)", [uA])
+      .then(() => superClient.query("SELECT check_rate_limit('staging-rehearsal-member', 1, 60000)"))
+      .then(() => null, (err) => err)
+      .finally(() => superClient.query("RESET ROLE")));
+  ok("065 check_rate_limit denied to authenticated (service-only)", !!rlDeniedErr);
 
   // ---------- Legacy data survived, untouched ----------
   const after = await legacySnapshot();

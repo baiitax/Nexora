@@ -13,8 +13,8 @@ describe("checkRateLimit", () => {
     __resetRateLimitForTests();
   });
 
-  it("permits the first request and decrements remaining", () => {
-    const result = checkRateLimit("user:1", OPTS);
+  it("permits the first request and decrements remaining", async () => {
+    const result = await checkRateLimit("user:1", OPTS);
     expect(result).toMatchObject({
       success: true,
       remaining: 2,
@@ -23,40 +23,40 @@ describe("checkRateLimit", () => {
     expect(result.reset).toBeGreaterThan(Date.now());
   });
 
-  it("permits exactly `limit` requests then rejects the next", () => {
-    expect(checkRateLimit("user:1", OPTS).success).toBe(true);
-    expect(checkRateLimit("user:1", OPTS).success).toBe(true);
-    expect(checkRateLimit("user:1", OPTS).success).toBe(true);
-    const over = checkRateLimit("user:1", OPTS);
+  it("permits exactly `limit` requests then rejects the next", async () => {
+    expect((await checkRateLimit("user:1", OPTS)).success).toBe(true);
+    expect((await checkRateLimit("user:1", OPTS)).success).toBe(true);
+    expect((await checkRateLimit("user:1", OPTS)).success).toBe(true);
+    const over = await checkRateLimit("user:1", OPTS);
     expect(over.success).toBe(false);
     expect(over.remaining).toBe(0);
   });
 
-  it("keeps separate counters per key", () => {
-    checkRateLimit("user:1", OPTS);
-    checkRateLimit("user:1", OPTS);
-    checkRateLimit("user:1", OPTS);
+  it("keeps separate counters per key", async () => {
+    await checkRateLimit("user:1", OPTS);
+    await checkRateLimit("user:1", OPTS);
+    await checkRateLimit("user:1", OPTS);
     // user:1 is at the cap, user:2 should still be unaffected.
-    const other = checkRateLimit("user:2", OPTS);
+    const other = await checkRateLimit("user:2", OPTS);
     expect(other.success).toBe(true);
     expect(other.remaining).toBe(2);
   });
 
-  it("opens a fresh window after `windowMs` elapses", () => {
+  it("opens a fresh window after `windowMs` elapses", async () => {
     vi.useFakeTimers();
     try {
       const t0 = new Date("2026-05-01T00:00:00Z").getTime();
       vi.setSystemTime(t0);
       __resetRateLimitForTests();
 
-      checkRateLimit("user:1", OPTS);
-      checkRateLimit("user:1", OPTS);
-      checkRateLimit("user:1", OPTS);
-      expect(checkRateLimit("user:1", OPTS).success).toBe(false);
+      await checkRateLimit("user:1", OPTS);
+      await checkRateLimit("user:1", OPTS);
+      await checkRateLimit("user:1", OPTS);
+      expect((await checkRateLimit("user:1", OPTS)).success).toBe(false);
 
       // Jump just past the window.
       vi.setSystemTime(t0 + OPTS.windowMs + 1);
-      const refreshed = checkRateLimit("user:1", OPTS);
+      const refreshed = await checkRateLimit("user:1", OPTS);
       expect(refreshed.success).toBe(true);
       expect(refreshed.remaining).toBe(2);
     } finally {

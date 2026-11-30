@@ -33,7 +33,7 @@ export async function POST(request: Request) {
     // the target org, enforced below via the memberships list.
     const ctx = await getCurrentAccount();
 
-    const limit = checkRateLimit(
+    const limit = await checkRateLimit(
       `account:switch:${ctx.userId}`,
       RATE_LIMITS.adminAction,
     );

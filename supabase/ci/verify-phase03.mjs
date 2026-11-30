@@ -95,7 +95,7 @@ async function main() {
     await superClient.query(sql);
   };
 
-  const pre = files.filter((f) => !f.startsWith("063_") && !f.startsWith("064_"));
+  const pre = files.filter((f) => !f.startsWith("063_") && !f.startsWith("064_") && !f.startsWith("065_"));
   const failed = [];
   for (const file of pre) {
     try { await applyFile(file); }
@@ -108,7 +108,7 @@ async function main() {
       }
     }
   }
-  ok("all pre-063/064 migrations apply cleanly (excluding pgvector shim)", failed.length === 0, failed.map(f => f.file).join(","));
+  ok("all pre-063/064/065 migrations apply cleanly (excluding pgvector shim)", failed.length === 0, failed.map(f => f.file).join(","));
 
   // Grants like production (Supabase grants these to authenticated).
   await superClient.query(`
@@ -142,6 +142,12 @@ async function main() {
   try { await applyFile("064_direct_insert_lockdown.sql"); }
   catch (err) { m064 = err; console.error("MIGRATION FAIL 064:", err.message); }
   ok("064 applies cleanly", !m064, m064?.message ?? "");
+
+  // ---------- Apply 065 (distributed rate limiter) ----------
+  let m065 = null;
+  try { await applyFile("065_distributed_rate_limit.sql"); }
+  catch (err) { m065 = err; console.error("MIGRATION FAIL 065:", err.message); }
+  ok("065 applies cleanly", !m065, m065?.message ?? "");
 
   // ---------- Seed catalogue ----------
   const ent = await superClient.query("SELECT key, kind FROM entitlement_definitions ORDER BY key");
@@ -477,6 +483,55 @@ async function main() {
     "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema='public' AND table_name='whatsapp_webhook_events' AND column_name ILIKE '%entitlement%'");
   ok("inbound webhook event store has no entitlement gate column (ingestion never blocked)",
      webhookHasGate.rows[0].n === 0);
+
+  // ---------- 065: distributed rate limiter ----------
+  // service_role-equivalent calls via SET ROLE (superuser may SET ROLE).
+  const asService = async (sql, args = []) => {
+    await superClient.query("SET ROLE service_role");
+    try { return await superClient.query(sql, args); }
+    finally { await superClient.query("RESET ROLE"); }
+  };
+  const rl1 = await asService("SELECT allowed, remaining, reset_at FROM check_rate_limit('rl-test-1', 2, 60000)");
+  ok("check_rate_limit first call allows (limit 2)", rl1.rows[0].allowed === true && rl1.rows[0].remaining === 1);
+  const rl2 = await asService("SELECT allowed, remaining FROM check_rate_limit('rl-test-1', 2, 60000)");
+  ok("check_rate_limit second call allows, remaining 0", rl2.rows[0].allowed === true && rl2.rows[0].remaining === 0);
+  const rl3 = await asService("SELECT allowed, remaining FROM check_rate_limit('rl-test-1', 2, 60000)");
+  ok("check_rate_limit third call rejected (over budget)", rl3.rows[0].allowed === false && rl3.rows[0].remaining === 0);
+  const rlReset = await asService("SELECT reset_at FROM check_rate_limit('rl-test-1', 2, 60000)");
+  ok("check_rate_limit reset_at is in the future", new Date(rlReset.rows[0].reset_at).getTime() > Date.now());
+  const rlOtherKey = await asService("SELECT allowed FROM check_rate_limit('rl-test-2', 2, 60000)");
+  ok("separate keys have independent buckets", rlOtherKey.rows[0].allowed === true);
+  // window roll: minimum supported window is 100ms
+  await superClient.query("SELECT check_rate_limit('rl-test-window', 1, 100)");
+  await sleep(150);
+  const rlWindow = await asService("SELECT allowed, remaining FROM check_rate_limit('rl-test-window', 1, 100)");
+  ok("bucket rolls after window elapses", rlWindow.rows[0].allowed === true && rlWindow.rows[0].remaining === 0);
+  // input validation
+  let rlBadLimit = null;
+  try { await superClient.query("SELECT check_rate_limit('rl-bad', 0, 60000)"); } catch (err) { rlBadLimit = err; }
+  ok("check_rate_limit rejects p_limit < 1", !!rlBadLimit);
+  let rlBadKey = null;
+  try { await superClient.query("SELECT check_rate_limit('', 1, 60000)"); } catch (err) { rlBadKey = err; }
+  ok("check_rate_limit rejects empty p_key", !!rlBadKey);
+  // grants: authenticated may NOT call the function or touch the table
+  const rlAuthedExec = await expectError(uA, "SELECT check_rate_limit('rl-authed', 1, 60000)");
+  ok("authenticated cannot EXECUTE check_rate_limit (service-only)", !!rlAuthedExec);
+  const rlAuthedRead = await expectError(uA, "SELECT count(*) FROM rate_limit_buckets");
+  ok("authenticated cannot SELECT rate_limit_buckets", !!rlAuthedRead);
+  const rlAuthedInsert = await expectError(uA, "INSERT INTO rate_limit_buckets (key, window_start, count) VALUES ('x', now(), 1)");
+  ok("authenticated cannot INSERT rate_limit_buckets", !!rlAuthedInsert);
+  // service_role CAN execute
+  let rlSvcErr = null;
+  try { await asService("SELECT check_rate_limit('rl-svc', 5, 60000)"); } catch (err) { rlSvcErr = err; }
+  ok("service_role can EXECUTE check_rate_limit", !rlSvcErr);
+  // concurrency: 20 parallel calls, limit 10 → exactly 10 allowed
+  const POOL = 20;
+  const pool = new pg.Pool({ host: "127.0.0.1", port: PORT, user: "postgres", password: "postgres", database: "postgres", max: POOL });
+  const parallel = await Promise.all(Array.from({ length: POOL }, () =>
+    pool.query("SELECT allowed FROM check_rate_limit('rl-concurrency', 10, 60000)")));
+  const allowedCount = parallel.filter(r => r.rows[0].allowed === true).length;
+  await pool.end();
+  ok(`concurrency: exactly 10 of 20 parallel calls allowed at limit 10`, allowedCount === 10, `got ${allowedCount}`);
 
   await rls.end();
   await superClient.end();

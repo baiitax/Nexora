@@ -51,7 +51,7 @@ export async function POST(
     return toErrorResponse(err)
   }
 
-  const limit = checkRateLimit(
+  const limit = await checkRateLimit(
     `whatsapp-admin:${ctx.userId}`,
     RATE_LIMITS.whatsappAdmin,
   )

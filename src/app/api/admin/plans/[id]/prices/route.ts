@@ -16,7 +16,7 @@ export async function POST(
     const ctx = await requirePlatformAdmin();
     const { id } = await params;
 
-    const limit = checkRateLimit(`admin:plans:${ctx.userId}`, RATE_LIMITS.adminAction);
+    const limit = await checkRateLimit(`admin:plans:${ctx.userId}`, RATE_LIMITS.adminAction);
     if (!limit.success) return rateLimitResponse(limit);
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;

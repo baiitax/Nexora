@@ -87,12 +87,13 @@ Requests are limited **per key**: **120 requests per minute**. On a
 - `Retry-After` — seconds until the window resets
 - `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
 
-> The limiter is in-memory and **per process**. A single-instance
-> deploy (the common case for a self-hosted fork) is fine as-is. If
-> you scale to multiple instances, swap the limiter for a shared
-> store (Redis/Upstash) — see the note at the top of
-> `src/lib/rate-limit.ts`. The limit is otherwise unenforced across
-> instances.
+> The limiter is **shared across instances**. Counters live in
+> Postgres (`rate_limit_buckets` + `check_rate_limit()`, migration
+> 065), so a multi-instance deploy (e.g. serverless fan-out) enforces
+> the limit globally per key — not per process. When the database is
+> not configured or temporarily unreachable, the app degrades to a
+> per-process in-memory bucket and logs the degradation; it never
+> fails open silently. No Redis is required for the default posture.
 
 ## Endpoints
 
