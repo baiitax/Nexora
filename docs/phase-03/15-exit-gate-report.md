@@ -1,3 +1,5 @@
+**Superseded by `16-exit-gate-remediation-report.md` (2026-11-30):** the remediation assignment (R1–R8) resolved the engineering blockers recorded here; the build remains unvalidated. This document is kept for the audit trail.
+
 # Phase 03 — Exit Gate Report (W10) — STOP FOR HUMAN REVIEW
 
 **Phase:** 03 — SaaS Control Plane
