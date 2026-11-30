@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The entitlement gate is covered in src/lib/saas/enforce.test.ts and by
+// supabase/ci/verify-phase03.mjs; these tests exercise the Meta plumbing,
+// so the gate is mocked to always allow.
+vi.mock('@/lib/saas/enforce', () => ({
+  guardMonthly: vi.fn(async () => ({ allowed: true })),
+  guardCapacity: vi.fn(async () => ({ allowed: true })),
+  guardCapability: vi.fn(async () => ({ allowed: true })),
+  meterUsage: vi.fn(),
+}));
+
 // ---------------------------------------------------------------------------
 // Tests for the `contact_id` send path (issue #296): sending an approved
 // template to a single contact from the Contact detail view. The route must

@@ -33,6 +33,8 @@ import {
   RATE_LIMITS,
 } from "@/lib/rate-limit";
 import { getT } from "@/lib/i18n/translate";
+import { guardCapacity } from "@/lib/saas/enforce";
+import { ENTITLEMENT_KEYS } from "@/lib/saas/entitlements/catalogue";
 
 const t = getT("Api");
 
@@ -170,6 +172,30 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const ctx = await requireRole("admin");
+
+    // Entitlement gate: seat allowance (active memberships + pending
+    // invitations occupy seats). Default-deny — an org without a plan
+    // cannot invite. Counts before inserting so the Nth seat is real.
+    const supabaseForCount = ctx.supabase;
+    const { count: activeMembers } = await supabaseForCount
+      .from("account_memberships")
+      .select("id", { count: "exact", head: true })
+      .eq("account_id", ctx.accountId)
+      .eq("status", "active");
+    const { count: pendingInvites } = await supabaseForCount
+      .from("account_invitations")
+      .select("id", { count: "exact", head: true })
+      .eq("account_id", ctx.accountId)
+      .is("accepted_at", null)
+      .gt("expires_at", new Date().toISOString());
+    const seatsInUse = (activeMembers ?? 0) + (pendingInvites ?? 0);
+    const seatGate = await guardCapacity(
+      ctx.accountId,
+      ENTITLEMENT_KEYS.teamSeatsMax,
+      seatsInUse,
+      1,
+    );
+    if (!seatGate.allowed) return seatGate.response;
 
     // 30/min per user. The Members tab is a clicks-only UI so any
     // legitimate admin is far below this; the cap exists to keep

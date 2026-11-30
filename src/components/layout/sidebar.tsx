@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
 import { useTotalUnread } from "@/hooks/use-total-unread";
@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Radio,
   Settings,
+  ShieldCheck,
   User,
   Users,
   Workflow,
@@ -77,6 +78,22 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
   const { profile, signOut } = useAuth();
   const totalUnread = useTotalUnread();
   const unreadNotifications = useUnreadNotifications();
+
+  // Platform admins (NEXORA operators, not org roles) get an extra nav
+  // entry. Probed once per mount; failures just hide the entry.
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/admin/me")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.isAdmin) setIsPlatformAdmin(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Close the drawer when route changes — users opened it to navigate,
   // so once they pick a destination the drawer should get out of the way.
@@ -217,7 +234,12 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           <div className="my-4 border-t border-border" />
 
           <ul className="flex flex-col gap-1">
-            {bottomNavItems.map((item) => {
+            {[
+              ...bottomNavItems,
+              ...(isPlatformAdmin
+                ? [{ href: "/admin", labelKey: "admin", icon: ShieldCheck }]
+                : []),
+            ].map((item) => {
               const isActive = pathname.startsWith(item.href);
               return (
                 <li key={item.href}>

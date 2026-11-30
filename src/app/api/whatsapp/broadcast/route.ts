@@ -16,6 +16,9 @@ import {
 } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 import { resolveOutboundConnection } from '@/lib/whatsapp/connections'
+import { guardMonthly, meterUsage } from '@/lib/saas/enforce'
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue'
+import { randomUUID } from 'node:crypto'
 
 const t = getT('Api')
 
@@ -123,6 +126,16 @@ export async function POST(request: Request) {
       )
     }
 
+    // Entitlement gate: each recipient costs one outbound message for
+    // this account. Denied (over monthly allowance) ⇒ nothing is sent.
+    const sendGate = await guardMonthly(
+      accountId,
+      ENTITLEMENT_KEYS.messagesOutboundMonthly,
+      recipients.length,
+      'broadcast',
+    )
+    if (!sendGate.allowed) return sendGate.response
+
     const resolved = await resolveOutboundConnection(supabase, accountId, null)
 
     if (!resolved) {
@@ -229,6 +242,18 @@ export async function POST(request: Request) {
         })
         failedCount++
       }
+    }
+
+    // Meter what actually went out (not the failed attempts). One
+    // metering call per broadcast batch — quantity = sentCount.
+    if (sentCount > 0) {
+      meterUsage(
+        accountId,
+        ENTITLEMENT_KEYS.messagesOutboundMonthly,
+        sentCount,
+        'broadcast',
+        `broadcast:${userId}:${randomUUID()}`,
+      )
     }
 
     return NextResponse.json({

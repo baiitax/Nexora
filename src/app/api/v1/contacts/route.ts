@@ -27,6 +27,9 @@ import {
   ContactError,
   contactSearchFilter,
 } from '@/lib/api/v1/contacts';
+import { guardCapacity } from '@/lib/saas/enforce';
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue';
+import { findExistingContact } from '@/lib/contacts/dedupe';
 
 export async function GET(request: Request) {
   try {
@@ -110,6 +113,21 @@ export async function POST(request: Request) {
     }
 
     const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
+
+    // Entitlement gate: only when this request would CREATE a contact.
+    if (!(await findExistingContact(ctx.supabase, ctx.accountId, phone))) {
+      const { count } = await ctx.supabase
+        .from('contacts')
+        .select('id', { count: 'exact', head: true })
+        .eq('account_id', ctx.accountId);
+      const gate = await guardCapacity(
+        ctx.accountId,
+        ENTITLEMENT_KEYS.contactsMax,
+        count ?? 0,
+        1,
+      );
+      if (!gate.allowed) return gate.response;
+    }
 
     const { id, created } = await findOrCreateContact(
       ctx.supabase,

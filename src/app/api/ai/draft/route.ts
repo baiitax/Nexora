@@ -11,6 +11,7 @@ import { logAiUsage } from '@/lib/ai/usage'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { AiError } from '@/lib/ai/types'
 import { getT } from '@/lib/i18n/translate'
+import { guardAiGeneration, meterAiGeneration } from '@/lib/saas/ai-credits'
 
 const t = getT('Api')
 
@@ -26,6 +27,9 @@ const t = getT('Api')
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('agent')
+
+    const aiGate = await guardAiGeneration(accountId)
+    if (!aiGate.allowed) return aiGate.response
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft)
     if (!userLimit.success) return rateLimitResponse(userLimit)
@@ -108,6 +112,7 @@ export async function POST(request: Request) {
     })
 
     const { text, usage } = await generateReply({ config, systemPrompt, messages })
+    meterAiGeneration(accountId, 'ai-draft')
 
     // Record spend on the account's BYO key. Best-effort + via the
     // service role (the log has no `authenticated` INSERT policy). This

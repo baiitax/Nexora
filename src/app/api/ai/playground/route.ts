@@ -8,6 +8,7 @@ import { buildSystemPrompt } from '@/lib/ai/defaults'
 import { latestUserMessage } from '@/lib/ai/query'
 import { AiError, type ChatMessage } from '@/lib/ai/types'
 import { getT } from '@/lib/i18n/translate'
+import { guardAiGeneration, meterAiGeneration } from '@/lib/saas/ai-credits'
 
 const t = getT('Api')
 
@@ -27,6 +28,9 @@ const MAX_TURNS = 20
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('agent')
+
+    const aiGate = await guardAiGeneration(accountId)
+    if (!aiGate.allowed) return aiGate.response
 
     const limit = checkRateLimit(`ai-playground:${userId}`, RATE_LIMITS.aiDraft)
     if (!limit.success) return rateLimitResponse(limit)
@@ -88,6 +92,7 @@ export async function POST(request: Request) {
     })
 
     const { text, handoff } = await generateReply({ config, systemPrompt, messages })
+    meterAiGeneration(accountId, 'ai-playground')
     return NextResponse.json({ reply: text, handoff })
   } catch (err) {
     if (err instanceof AiError) {

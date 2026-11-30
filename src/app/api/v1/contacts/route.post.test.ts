@@ -14,6 +14,16 @@ vi.mock('@/lib/auth/api-context', () => ({
   })),
 }));
 
+// Phase 03: entitlement gate for creating a new contact. The tests
+// target the tag behaviour, so stub the pre-create existence check and
+// allow the capacity gate; gate behaviour lives in enforce.test.ts.
+vi.mock('@/lib/contacts/dedupe', () => ({
+  findExistingContact: vi.fn(async () => ({ id: 'existing-1', phone: '+14155550123' })),
+}));
+vi.mock('@/lib/saas/enforce', () => ({
+  guardCapacity: vi.fn(async () => ({ allowed: true })),
+}));
+
 vi.mock('@/lib/api/v1/contacts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/v1/contacts')>()),
   resolveAuditUserId: vi.fn(async () => 'owner-1'),

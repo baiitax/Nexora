@@ -6,8 +6,15 @@ const h = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/auth/account', () => ({
-  requireRole: vi.fn(async () => ({})),
+  requireRole: vi.fn(async () => ({ accountId: 'acct-1' })),
   toErrorResponse: vi.fn(() => Response.json({ error: 'auth failed' }, { status: 403 })),
+}))
+
+// Phase 03: Flows entitlement gate. Default to allow so the
+// archive/draft paths behave; one test below flips it to deny.
+const guardCapability = vi.hoisted(() => vi.fn(async () => ({ allowed: true as const })))
+vi.mock('@/lib/saas/enforce', () => ({
+  guardCapability,
 }))
 
 vi.mock('@/lib/flows/admin-client', async () => {
@@ -60,5 +67,21 @@ describe('POST /api/flows/[id]/activate', () => {
     expect(runById('run-live')).toMatchObject({ status: 'cancelled', end_reason: `flow_${status}` })
     expect(runById('run-done')).toMatchObject({ status: 'completed', end_reason: 'end_node' })
     expect(runById('run-other')).toMatchObject({ status: 'active' })
+  })
+})
+
+describe('POST /api/flows/[id]/activate — entitlement gate', () => {
+  it('refuses to activate when the plan does not include flows', async () => {
+    guardCapability.mockResolvedValueOnce({
+      allowed: false,
+      response: Response.json(
+        { error: 'This feature is not included in your organization’s plan.', code: 'entitlement_exceeded', entitlement: 'flows.enabled', enabled: false },
+        { status: 403 },
+      ),
+    } as never)
+    const res = await setStatus('active')
+    expect(res.status).toBe(403)
+    expect(h.tables.flows[0].status).toBe('active') // untouched by the gate
+    expect(runById('run-live')).toMatchObject({ status: 'active' }) // no run cancellation
   })
 })

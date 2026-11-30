@@ -42,6 +42,8 @@ import {
   deliverBroadcast,
   BroadcastError,
 } from '@/lib/whatsapp/broadcast-core';
+import { guardMonthly, meterUsage } from '@/lib/saas/enforce';
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue';
 
 export async function POST(request: Request) {
   try {
@@ -61,6 +63,36 @@ export async function POST(request: Request) {
 
     const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
 
+    // Entitlement gate: every planned recipient costs one outbound
+    // message. Denied ⇒ the broadcast is not created and nothing sends.
+    const sendGate = await guardMonthly(
+      ctx.accountId,
+      ENTITLEMENT_KEYS.messagesOutboundMonthly,
+      recipients.length,
+      'broadcast',
+    );
+    if (!sendGate.allowed) {
+      return fail(
+        'limit_reached',
+        'Plan limit reached. Contact your administrator or request a plan change.',
+        403
+      );
+    }
+    // A broadcast campaign is itself a metered unit.
+    const campaignGate = await guardMonthly(
+      ctx.accountId,
+      ENTITLEMENT_KEYS.broadcastsMonthly,
+      1,
+      'broadcast',
+    );
+    if (!campaignGate.allowed) {
+      return fail(
+        'limit_reached',
+        'Monthly broadcast allowance reached for this organization’s plan.',
+        403
+      );
+    }
+
     const plan = await createBroadcast(ctx.supabase, ctx.accountId, auditUserId, {
       name: typeof body.name === 'string' ? body.name : null,
       templateName,
@@ -77,7 +109,25 @@ export async function POST(request: Request) {
     // Fan out after the response is sent. Uses the same service-role
     // client — no request-scoped auth needed for the Meta calls or
     // the account-scoped row updates.
-    after(() => deliverBroadcast(ctx.supabase, plan));
+    meterUsage(
+      ctx.accountId,
+      ENTITLEMENT_KEYS.broadcastsMonthly,
+      1,
+      'broadcast',
+      `v1-broadcast-campaign:${plan.broadcastId}`,
+    );
+    after(async () => {
+      const sent = await deliverBroadcast(ctx.supabase, plan);
+      if (sent > 0) {
+        meterUsage(
+          ctx.accountId,
+          ENTITLEMENT_KEYS.messagesOutboundMonthly,
+          sent,
+          'broadcast',
+          `v1-broadcast-messages:${plan.broadcastId}`,
+        );
+      }
+    });
 
     return ok(
       {

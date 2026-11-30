@@ -38,6 +38,8 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
+import { guardMonthly, meterUsage } from '@/lib/saas/enforce';
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue';
 
 const t = getT('Api');
 
@@ -92,6 +94,21 @@ export async function POST(
       scope
     );
 
+    // Entitlement gate: resume can put up to plan.planned.length messages
+    // on real phones. Denied ⇒ release the delivery claim (so the
+    // campaign isn't stranded locked) and refuse before anything sends.
+    const sendGate = await guardMonthly(
+      accountId,
+      ENTITLEMENT_KEYS.messagesOutboundMonthly,
+      plan.planned.length,
+      'broadcast',
+    );
+    if (!sendGate.allowed) {
+      await releaseBroadcastDelivery(supabase, id).catch(() => {});
+      claimedId = null;
+      return sendGate.response;
+    }
+
     await markBroadcastSending(supabase, id);
     claimedId = null; // ownership passes to the after() block
 
@@ -101,7 +118,16 @@ export async function POST(
     const admin = supabaseAdmin();
     after(async () => {
       try {
-        await deliverBroadcast(admin, plan);
+        const sent = await deliverBroadcast(admin, plan);
+        if (sent > 0) {
+          meterUsage(
+            accountId,
+            ENTITLEMENT_KEYS.messagesOutboundMonthly,
+            sent,
+            'broadcast-resume',
+            `broadcast-resume:${id}:${Date.now()}`,
+          );
+        }
       } catch (err) {
         console.error(
           '[broadcast-resume] delivery threw:',

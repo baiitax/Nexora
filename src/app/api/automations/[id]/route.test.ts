@@ -83,6 +83,23 @@ vi.mock('@/lib/automations/steps-tree', () => ({
   insertSteps: async () => null,
 }))
 
+// Phase 03: activation capacity gate. Allow by default; the deny
+// test below flips it. Validation of an activating automation is
+// mocked clean so the gate outcome is what decides.
+const guardCapacity = vi.hoisted(() =>
+  vi.fn(async () => ({ allowed: true as const })),
+)
+vi.mock('@/lib/saas/enforce', () => ({
+  guardCapacity,
+  guardCapability: vi.fn(async () => ({ allowed: true })),
+  guardMonthly: vi.fn(async () => ({ allowed: true })),
+  meterUsage: vi.fn(),
+}))
+vi.mock('@/lib/automations/validate', () => ({
+  validateStepsForActivation: () => [],
+  validateTriggerForActivation: () => [],
+}))
+
 /**
  * Minimal PostgREST-shaped stub: `.eq()` accumulates filters, and a
  * terminal call only sees the row when every filter matches it. That
@@ -239,5 +256,29 @@ describe('automations/[id] tenancy (GHSA-xvrq-88hg-44q6)', () => {
     )
     expect(insert).toBeDefined()
     expect(insert!.filters).toContainEqual(['account_id', 'acc-old'])
+  })
+})
+
+
+describe('PATCH activation entitlement gate', () => {
+  it('returns 403 and writes nothing when the active-slot limit is reached', async () => {
+    h.state.callerAccountId = 'acc-old'
+    guardCapacity.mockResolvedValueOnce({
+      allowed: false,
+      response: { body: { error: 'Plan limit reached', code: 'entitlement_exceeded' }, status: 403 },
+    } as never)
+
+    const patch = (await PATCH(
+      new Request('http://t/', {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: true }),
+      }),
+      { params },
+    )) as unknown as { status: number }
+
+    expect(patch.status).toBe(403)
+    expect(h.state.writes).toEqual([])
+    // Restore default allow for any later tests
+    guardCapacity.mockResolvedValue({ allowed: true } as never)
   })
 })

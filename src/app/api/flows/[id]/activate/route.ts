@@ -4,6 +4,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { validateFlowForActivation } from '@/lib/flows/validate'
 import { getT } from '@/lib/i18n/translate'
+import { guardCapability } from '@/lib/saas/enforce'
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue'
 
 const t = getT('Api')
 
@@ -31,8 +33,10 @@ export async function POST(
   // flows_update policy requires `agent`, but the service-role client
   // below bypasses RLS, so enforce the role here (a viewer passes the
   // membership-only ownership check).
+  let accountId: string
   try {
-    await requireRole('agent')
+    const ctx = await requireRole('agent')
+    accountId = ctx.accountId
   } catch (err) {
     return toErrorResponse(err)
   }
@@ -54,6 +58,14 @@ export async function POST(
       { error: t('flows.statusInvalid') },
       { status: 400 },
     )
+  }
+
+  // Activation is where a plan without the Flows feature must stop —
+  // drafts/archives stay open so work-in-progress isn't destroyed by
+  // a downgrade.
+  if (status === 'active') {
+    const gate = await guardCapability(accountId, ENTITLEMENT_KEYS.flowsEnabled)
+    if (!gate.allowed) return gate.response
   }
 
   // Ownership via RLS — caller's client.

@@ -9,6 +9,8 @@ import {
   validateTriggerForActivation,
 } from '@/lib/automations/validate'
 import { getT } from '@/lib/i18n/translate'
+import { guardCapacity } from '@/lib/saas/enforce'
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue'
 
 const t = getT('Api')
 
@@ -86,6 +88,23 @@ export async function POST(request: Request) {
       { error: t('automations.nameTriggerRequired') },
       { status: 400 },
     )
+  }
+
+  // Entitlement gate: creating an automation already active consumes
+  // one active-slot, same as activating via PATCH.
+  if (is_active) {
+    const { count: activeCount } = await supabaseAdmin()
+      .from('automations')
+      .select('id', { count: 'exact', head: true })
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+    const gate = await guardCapacity(
+      accountId,
+      ENTITLEMENT_KEYS.automationsActiveMax,
+      activeCount ?? 0,
+      1,
+    )
+    if (!gate.allowed) return gate.response
   }
 
   // Block activation of a clearly broken automation up-front instead of

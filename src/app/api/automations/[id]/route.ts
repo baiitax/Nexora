@@ -11,6 +11,8 @@ import {
   validateTriggerForActivation,
 } from '@/lib/automations/validate'
 import { getT } from '@/lib/i18n/translate'
+import { guardCapacity } from '@/lib/saas/enforce'
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue'
 
 const t = getT('Api')
 
@@ -113,6 +115,26 @@ export async function PATCH(
   // are still allowed to be incomplete.
   const willBeActive =
     typeof update.is_active === 'boolean' ? update.is_active : existing.is_active
+
+  // Entitlement gate: activating an automation consumes one active-slot.
+  // Only when transitioning inactive → active (already-active edits
+  // don't consume an additional slot).
+  const activating = willBeActive && !existing.is_active
+  if (activating) {
+    const { count: activeCount } = await admin
+      .from('automations')
+      .select('id', { count: 'exact', head: true })
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+    const gate = await guardCapacity(
+      accountId,
+      ENTITLEMENT_KEYS.automationsActiveMax,
+      activeCount ?? 0,
+      1,
+    )
+    if (!gate.allowed) return gate.response
+  }
+
   if (willBeActive) {
     const mergedTriggerType = (update.trigger_type ?? existing.trigger_type) as string
     const mergedTriggerConfig = update.trigger_config ?? existing.trigger_config

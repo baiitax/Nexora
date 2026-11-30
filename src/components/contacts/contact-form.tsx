@@ -150,6 +150,25 @@ export function ContactForm({
       return;
     }
 
+    // Pre-flight entitlement check on create. Best-effort UX — the
+    // authoritative count+limit comes from the server (/api/saas/check);
+    // client-side direct inserts can still bypass, which is why the
+    // insert path also surfaces the DB-level unique errors contextually.
+    if (!isEdit) {
+      const check = await fetch('/api/saas/check?key=contacts.max&requesting=1')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+      if (check && check.allowed === false) {
+        const limit = check.limit;
+        toast.error(
+          limit === null
+            ? 'Contact capacity reached for this plan. Ask an admin to upgrade.'
+            : `Contact limit reached (${check.current}/${limit}). Free up a slot or ask an admin to upgrade.`,
+        );
+        return;
+      }
+    }
+
     setSaving(true);
 
     try {
@@ -175,20 +194,37 @@ export function ContactForm({
           .eq('id', contactId);
         if (error) throw error;
       } else {
-        const { data, error } = await supabase
-          .from('contacts')
-          .insert({
-            user_id: user.id,
-            account_id: accountId,
-            name: name.trim() || null,
+        // Server-side, entitlement-guarded create (migration 064 denies
+        // browser INSERTs into contacts). The pre-flight above is UX
+        // only; THIS call is the enforcement point.
+        const res = await fetch('/api/contacts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
             phone: phone.trim(),
+            name: name.trim() || null,
             email: email.trim() || null,
             company: company.trim() || null,
-          })
-          .select('id')
-          .single();
-        if (error) throw error;
-        contactId = data.id;
+          }),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          data?: { id?: string; created?: boolean };
+          error?: string;
+          limit?: number | null;
+          current?: number;
+        } | null;
+        if (res.status === 403) {
+          toast.error(
+            body?.limit === null
+              ? 'Contact capacity reached for this plan. Ask an admin to upgrade.'
+              : `Contact limit reached${body?.current != null ? ` (${body.current}/${body.limit})` : ''}. Free up a slot or ask an admin to upgrade.`,
+          );
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(body?.error ?? t('toastError'));
+        }
+        contactId = body?.data?.id;
       }
 
       // Sync tags

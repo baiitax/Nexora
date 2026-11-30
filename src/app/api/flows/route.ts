@@ -4,6 +4,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { getFlowTemplate } from '@/lib/flows/templates'
 import { getT } from '@/lib/i18n/translate'
+import { guardCapability } from '@/lib/saas/enforce'
+import { ENTITLEMENT_KEYS } from '@/lib/saas/entitlements/catalogue'
 
 const t = getT('Api')
 
@@ -53,7 +55,9 @@ export async function POST(request: Request) {
   // `agent`, but this route inserts via the service-role client which
   // bypasses RLS, so the role must be enforced here.
   try {
-    await requireRole('agent')
+    const ctx = await requireRole('agent')
+    const gate = await guardCapability(ctx.accountId, ENTITLEMENT_KEYS.flowsEnabled)
+    if (!gate.allowed) return gate.response
   } catch (err) {
     return toErrorResponse(err)
   }
